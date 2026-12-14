@@ -5,12 +5,22 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from urllib.parse import urlparse
 
 import submit
 
 
+# Best-effort catch for standard Anthropic / LiteLLM sk-* keys alongside exact-value matching.
 _SECRET_TOKEN_RE = re.compile(r'(?<![A-Za-z0-9_-])sk-(?:ant-)?[A-Za-z0-9_-]{20,}')
+_PASSTHROUGH_ENV = ('PATH', 'HOME', 'LANG', 'TMPDIR', 'CI', 'UPDATE_DIR', 'HAS_DEV', 'HAS_COMMUNITY')
+_MODEL_CONFIG_ENV = (
+    'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
+    'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+    'CLAUDE_CODE_MAX_CONTEXT_TOKENS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+)
+_NUMERIC_CONFIG_ENV = ('CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS')
 
 
 def _validate_base_url(raw):
@@ -25,6 +35,59 @@ def _validate_base_url(raw):
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('ANTHROPIC_BASE_URL must not include credentials, query strings, or fragments')
     return url.rstrip('/')
+
+
+def build_env(environ=None):
+    """Build the isolated subprocess environment and enforce credential/gateway invariants."""
+    source = os.environ if environ is None else environ
+    base_url = _validate_base_url(source.get('ANTHROPIC_BASE_URL', ''))
+    oauth_token = source.get('CLAUDE_CODE_OAUTH_TOKEN', '').strip()
+    aesoteric_key = source.get('AESOTERIC_API_KEY', '').strip()
+    auth_token = source.get('ANTHROPIC_AUTH_TOKEN', '').strip()
+    api_key = source.get('ANTHROPIC_API_KEY', '').strip()
+
+    env = {key: source[key] for key in _PASSTHROUGH_ENV if key in source}
+    for key in _MODEL_CONFIG_ENV:
+        cleaned = source.get(key, '').strip()
+        if not cleaned:
+            continue
+        if key in _NUMERIC_CONFIG_ENV and (not cleaned.isdigit() or int(cleaned) <= 0):
+            raise ValueError(f'{key} must be a positive integer')
+        env[key] = cleaned
+
+    if base_url:
+        # Never forward a Claude subscription OAuth token to a third-party gateway.
+        gateway_creds = [
+            (target, value)
+            for target, value in (
+                ('ANTHROPIC_AUTH_TOKEN', aesoteric_key),
+                ('ANTHROPIC_AUTH_TOKEN', auth_token),
+                ('ANTHROPIC_API_KEY', api_key),
+            )
+            if value
+        ]
+        if len(gateway_creds) == 0:
+            raise ValueError('ANTHROPIC_BASE_URL requires AESOTERIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_API_KEY')
+        if len(gateway_creds) > 1:
+            raise ValueError('Set only one of AESOTERIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_API_KEY with ANTHROPIC_BASE_URL')
+        target_var, cred_value = gateway_creds[0]
+        env['ANTHROPIC_BASE_URL'] = base_url
+        env[target_var] = cred_value
+        env.setdefault('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1')
+    else:
+        if aesoteric_key or auth_token:
+            raise ValueError('AESOTERIC_API_KEY and ANTHROPIC_AUTH_TOKEN require ANTHROPIC_BASE_URL to be set')
+        # Backwards compatibility: if both OAuth and ANTHROPIC_API_KEY are in env, OAuth wins.
+        if oauth_token:
+            env['CLAUDE_CODE_OAUTH_TOKEN'] = oauth_token
+        elif api_key:
+            env['ANTHROPIC_API_KEY'] = api_key
+        else:
+            raise ValueError(
+                'No LLM credential is set. Provide CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY '
+                '(or set ANTHROPIC_BASE_URL with AESOTERIC_API_KEY / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY).'
+            )
+    return env
 
 
 def bounded(text, size):
@@ -72,52 +135,7 @@ def generate():
                   'Stop': [{'hooks': [{'type': 'command', 'command': check + ' --hook'}]}]},
     }
     # Explicit environment excludes Git and channel credentials.
-    base_url = _validate_base_url(os.environ.get('ANTHROPIC_BASE_URL', ''))
-    oauth_token = os.environ.get('CLAUDE_CODE_OAUTH_TOKEN', '').strip()
-    aesoteric_key = os.environ.get('AESOTERIC_API_KEY', '').strip()
-    auth_token = os.environ.get('ANTHROPIC_AUTH_TOKEN', '').strip()
-    api_key = os.environ.get('ANTHROPIC_API_KEY', '').strip()
-
-    allowed = (
-        'PATH', 'HOME', 'LANG', 'TMPDIR', 'CI',
-        'UPDATE_DIR', 'HAS_DEV', 'HAS_COMMUNITY',
-        'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
-        'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
-        'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
-        'CLAUDE_CODE_MAX_CONTEXT_TOKENS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
-    )
-    env = {}
-    for key in allowed:
-        value = os.environ.get(key, '')
-        cleaned = value.strip() if key.startswith(('ANTHROPIC_', 'CLAUDE_CODE_')) else value
-        if cleaned:
-            env[key] = cleaned
-
-    if base_url:
-        # Never forward a Claude subscription OAuth token to a third-party gateway.
-        if auth_token and api_key:
-            raise ValueError('Set only one of ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY with ANTHROPIC_BASE_URL')
-        env['ANTHROPIC_BASE_URL'] = base_url
-        if auth_token:
-            env['ANTHROPIC_AUTH_TOKEN'] = auth_token
-        elif api_key:
-            env['ANTHROPIC_API_KEY'] = api_key
-        elif aesoteric_key:
-            env['ANTHROPIC_AUTH_TOKEN'] = aesoteric_key
-        else:
-            raise ValueError('ANTHROPIC_BASE_URL requires AESOTERIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_API_KEY')
-        env.setdefault('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1')
-    else:
-        if aesoteric_key or auth_token:
-            raise ValueError('AESOTERIC_API_KEY and ANTHROPIC_AUTH_TOKEN require ANTHROPIC_BASE_URL to be set')
-        if oauth_token and api_key:
-            raise ValueError('Set only one of CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY')
-        if oauth_token:
-            env['CLAUDE_CODE_OAUTH_TOKEN'] = oauth_token
-        elif api_key:
-            env['ANTHROPIC_API_KEY'] = api_key
-        else:
-            raise ValueError('No LLM credential is set')
+    env = build_env()
 
     result = subprocess.run([
         'npx', '-y', '@anthropic-ai/claude-code@2.1.270', '-p',
@@ -138,7 +156,11 @@ def generate():
     if errors:
         raise ValueError('Generated update is invalid:\n' + '\n'.join(errors))
     text = '\n'.join(update.values())
-    secrets = {s for s in (oauth_token, aesoteric_key, auth_token, api_key) if s}
+    secrets = {
+        value.strip()
+        for key in ('CLAUDE_CODE_OAUTH_TOKEN', 'AESOTERIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY')
+        if len((value := os.environ.get(key, '')).strip()) >= 8
+    }
     if any(secret in text for secret in secrets) or _SECRET_TOKEN_RE.search(text):
         for path in files_out:
             path.unlink()
@@ -146,4 +168,11 @@ def generate():
 
 
 if __name__ == '__main__':
-    generate()
+    if sys.argv[1:] == ['--check-env']:
+        try:
+            build_env()
+        except ValueError as exc:
+            print(f'::error::{exc}')
+            raise SystemExit(1)
+    else:
+        generate()

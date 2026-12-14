@@ -214,12 +214,49 @@ def test_base_url_without_gateway_credential_is_rejected(generation, monkeypatch
         summarize.generate()
 
 
-def test_conflicting_dual_credentials_are_rejected(generation, monkeypatch):
+@pytest.mark.parametrize('pair', [
+    {'ANTHROPIC_AUTH_TOKEN': 'bearer-token-value', 'ANTHROPIC_API_KEY': 'x-api-key-value'},
+    {'AESOTERIC_API_KEY': 'aesoteric-key-value', 'ANTHROPIC_AUTH_TOKEN': 'bearer-token-value'},
+    {'AESOTERIC_API_KEY': 'aesoteric-key-value', 'ANTHROPIC_API_KEY': 'x-api-key-value'},
+])
+def test_conflicting_dual_gateway_credentials_are_rejected(generation, monkeypatch, pair):
     monkeypatch.setenv('ANTHROPIC_BASE_URL', 'https://api.aesoteric.ai')
-    monkeypatch.setenv('ANTHROPIC_AUTH_TOKEN', 'bearer-token-value')
-    monkeypatch.setenv('ANTHROPIC_API_KEY', 'x-api-key-value')
+    for k, v in pair.items():
+        monkeypatch.setenv(k, v)
     with pytest.raises(ValueError, match='only one of'):
         summarize.generate()
+
+
+def test_oauth_wins_when_stray_anthropic_api_key_is_present_without_base_url(generation, monkeypatch):
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'stray-org-api-key-value')
+
+    def check(command, **kwargs):
+        assert kwargs['env']['CLAUDE_CODE_OAUTH_TOKEN'] == 'test-oauth'
+        assert 'ANTHROPIC_API_KEY' not in kwargs['env']
+
+    monkeypatch.setattr(summarize.subprocess, 'run', agent(check=check))
+    summarize.generate()
+
+
+@pytest.mark.parametrize('var,bad_val', [
+    ('CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'abc'),
+    ('CLAUDE_CODE_AUTO_COMPACT_WINDOW', '0'),
+    ('CLAUDE_CODE_MAX_CONTEXT_TOKENS', '-100'),
+])
+def test_invalid_numeric_context_window_is_rejected(generation, monkeypatch, var, bad_val):
+    monkeypatch.setenv(var, bad_val)
+    with pytest.raises(ValueError, match='positive integer'):
+        summarize.generate()
+
+
+def test_very_short_secret_value_does_not_false_positive_substring_guard(generation, monkeypatch):
+    monkeypatch.setenv('CLAUDE_CODE_OAUTH_TOKEN', 'the')
+    monkeypatch.setattr(summarize.subprocess, 'run', agent(update={
+        'dev': '**Update**\n\n- Improved the sync loop\n',
+        'community': '**Update**\n\n- Faster sync for the app\n',
+    }))
+    summarize.generate()
+    assert (generation / 'dev.md').exists()
 
 
 @pytest.mark.parametrize('env_var,secret', [

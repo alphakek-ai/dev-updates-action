@@ -76,28 +76,9 @@ runs:
     - name: Check required secrets
       if: steps.range.outputs.skip != 'true' && steps.range.outputs.resume != 'true'
       shell: bash
-      run: |
-        trim() { printf '%s' "${1:-}" | tr -d '[:space:]'; }
-        base_url="$(trim "${ANTHROPIC_BASE_URL:-}")"
-        oauth="$(trim "${CLAUDE_CODE_OAUTH_TOKEN:-}")"
-        aesoteric="$(trim "${AESOTERIC_API_KEY:-}")"
-        auth_token="$(trim "${ANTHROPIC_AUTH_TOKEN:-}")"
-        api_key="$(trim "${ANTHROPIC_API_KEY:-}")"
-        if [ -n "$base_url" ]; then
-          if [ -z "$aesoteric" ] && [ -z "$auth_token" ] && [ -z "$api_key" ]; then
-            echo "::error::ANTHROPIC_BASE_URL requires AESOTERIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_API_KEY."
-            exit 1
-          fi
-        else
-          if [ -n "$aesoteric" ] || [ -n "$auth_token" ]; then
-            echo "::error::AESOTERIC_API_KEY and ANTHROPIC_AUTH_TOKEN require ANTHROPIC_BASE_URL to be set."
-            exit 1
-          fi
-          if [ -z "$oauth" ] && [ -z "$api_key" ]; then
-            echo "::error::No LLM credential is set. Provide CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY (or set ANTHROPIC_BASE_URL with AESOTERIC_API_KEY / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY)."
-            exit 1
-          fi
-        fi
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: python3 "$ACTION_PATH/summarize.py" --check-env
 
     - name: Install uv
       if: steps.range.outputs.skip != 'true'

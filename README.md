@@ -240,7 +240,10 @@ Supported cooldown formats: `30m`, `6h`, `1d`, or raw seconds.
 
 ## Requirements
 
-- `CLAUDE_CODE_OAUTH_TOKEN` secret — for Claude Code ([get one here](https://console.anthropic.com))
+- An LLM credential secret:
+  - **Anthropic direct (no `ANTHROPIC_BASE_URL`):** `CLAUDE_CODE_OAUTH_TOKEN` ([get one here](https://console.anthropic.com)) or `ANTHROPIC_API_KEY`. When both are present, `CLAUDE_CODE_OAUTH_TOKEN` takes precedence. Setting `AESOTERIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` without `ANTHROPIC_BASE_URL` is rejected to prevent sending third-party gateway tokens to Anthropic.
+  - **Anthropic-compatible `/v1/messages` gateway:** set `ANTHROPIC_BASE_URL` (must be `https://`) together with **exactly one** of `AESOTERIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or `ANTHROPIC_API_KEY`. When `ANTHROPIC_BASE_URL` is set, `CLAUDE_CODE_OAUTH_TOKEN` is never forwarded and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` is enabled by default.
+  - **Optional model/runtime overrides:** `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
 - Channel-specific tokens/webhooks as secrets
 - `contents: write` permission for journal writes, an initialized state ref, and `fetch-depth: 0`
 - `persist-credentials: false` on checkout; only preparation and publication receive the Git token

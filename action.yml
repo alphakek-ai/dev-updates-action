@@ -76,11 +76,9 @@ runs:
     - name: Check required secrets
       if: steps.range.outputs.skip != 'true' && steps.range.outputs.resume != 'true'
       shell: bash
-      run: |
-        if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
-          echo "::error::CLAUDE_CODE_OAUTH_TOKEN is not set. Add it as a repository secret."
-          exit 1
-        fi
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: python3 "$ACTION_PATH/summarize.py" --check-env
 
     - name: Install uv
       if: steps.range.outputs.skip != 'true'

@@ -182,7 +182,10 @@ def test_gateway_tokens_without_base_url_are_rejected(generation, monkeypatch, e
     'http://169.254.169.254/latest/meta-data',
     'https://user:pass@api.aesoteric.ai',
     'https://api.aesoteric.ai?foo=bar',
+    'https://api.aesoteric.ai/v1?',
     'https://api.aesoteric.ai#frag',
+    'https://api.aesoteric.ai/v1#',
+    'https://api.aesoteric.ai:abc',
     'https://api.aesoteric.ai/bad url',
     'not-a-url',
 ])

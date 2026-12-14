@@ -13,6 +13,7 @@ import submit
 
 # Best-effort catch for standard Anthropic / LiteLLM sk-* keys alongside exact-value matching.
 _SECRET_TOKEN_RE = re.compile(r'(?<![A-Za-z0-9_-])sk-(?:ant-)?[A-Za-z0-9_-]{20,}')
+_CREDENTIAL_ENV = ('CLAUDE_CODE_OAUTH_TOKEN', 'AESOTERIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY')
 _PASSTHROUGH_ENV = ('PATH', 'HOME', 'LANG', 'TMPDIR', 'CI', 'UPDATE_DIR', 'HAS_DEV', 'HAS_COMMUNITY')
 _MODEL_CONFIG_ENV = (
     'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
@@ -29,11 +30,17 @@ def _validate_base_url(raw):
         return ''
     if any(ch.isspace() or ord(ch) < 32 for ch in url):
         raise ValueError('ANTHROPIC_BASE_URL must not contain whitespace or control characters')
+    if '?' in url or '#' in url:
+        raise ValueError('ANTHROPIC_BASE_URL must not include credentials, query strings, or fragments')
     parsed = urlparse(url)
     if parsed.scheme != 'https' or not parsed.hostname:
         raise ValueError('ANTHROPIC_BASE_URL must be an https:// URL with a hostname')
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+    if parsed.username or parsed.password:
         raise ValueError('ANTHROPIC_BASE_URL must not include credentials, query strings, or fragments')
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError('ANTHROPIC_BASE_URL has an invalid port') from exc
     return url.rstrip('/')
 
 
@@ -156,9 +163,10 @@ def generate():
     if errors:
         raise ValueError('Generated update is invalid:\n' + '\n'.join(errors))
     text = '\n'.join(update.values())
+    # Intentionally check all configured credential env vars (including any not forwarded).
     secrets = {
         value.strip()
-        for key in ('CLAUDE_CODE_OAUTH_TOKEN', 'AESOTERIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY')
+        for key in _CREDENTIAL_ENV
         if len((value := os.environ.get(key, '')).strip()) >= 8
     }
     if any(secret in text for secret in secrets) or _SECRET_TOKEN_RE.search(text):

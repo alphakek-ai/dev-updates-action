@@ -5,8 +5,26 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import urlparse
 
 import submit
+
+
+_SECRET_TOKEN_RE = re.compile(r'(?<![A-Za-z0-9_-])sk-(?:ant-)?[A-Za-z0-9_-]{20,}')
+
+
+def _validate_base_url(raw):
+    url = raw.strip()
+    if not url:
+        return ''
+    if any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise ValueError('ANTHROPIC_BASE_URL must not contain whitespace or control characters')
+    parsed = urlparse(url)
+    if parsed.scheme != 'https' or not parsed.hostname:
+        raise ValueError('ANTHROPIC_BASE_URL must be an https:// URL with a hostname')
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError('ANTHROPIC_BASE_URL must not include credentials, query strings, or fragments')
+    return url.rstrip('/')
 
 
 def bounded(text, size):
@@ -54,9 +72,53 @@ def generate():
                   'Stop': [{'hooks': [{'type': 'command', 'command': check + ' --hook'}]}]},
     }
     # Explicit environment excludes Git and channel credentials.
-    env = {key: value for key, value in os.environ.items()
-           if key in ('PATH', 'HOME', 'LANG', 'TMPDIR', 'CI', 'CLAUDE_CODE_OAUTH_TOKEN',
-                      'UPDATE_DIR', 'HAS_DEV', 'HAS_COMMUNITY')}
+    base_url = _validate_base_url(os.environ.get('ANTHROPIC_BASE_URL', ''))
+    oauth_token = os.environ.get('CLAUDE_CODE_OAUTH_TOKEN', '').strip()
+    aesoteric_key = os.environ.get('AESOTERIC_API_KEY', '').strip()
+    auth_token = os.environ.get('ANTHROPIC_AUTH_TOKEN', '').strip()
+    api_key = os.environ.get('ANTHROPIC_API_KEY', '').strip()
+
+    allowed = (
+        'PATH', 'HOME', 'LANG', 'TMPDIR', 'CI',
+        'UPDATE_DIR', 'HAS_DEV', 'HAS_COMMUNITY',
+        'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+        'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
+        'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+        'CLAUDE_CODE_MAX_CONTEXT_TOKENS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+    )
+    env = {}
+    for key in allowed:
+        value = os.environ.get(key, '')
+        cleaned = value.strip() if key.startswith(('ANTHROPIC_', 'CLAUDE_CODE_')) else value
+        if cleaned:
+            env[key] = cleaned
+
+    if base_url:
+        # Never forward a Claude subscription OAuth token to a third-party gateway.
+        if auth_token and api_key:
+            raise ValueError('Set only one of ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY with ANTHROPIC_BASE_URL')
+        env['ANTHROPIC_BASE_URL'] = base_url
+        if auth_token:
+            env['ANTHROPIC_AUTH_TOKEN'] = auth_token
+        elif api_key:
+            env['ANTHROPIC_API_KEY'] = api_key
+        elif aesoteric_key:
+            env['ANTHROPIC_AUTH_TOKEN'] = aesoteric_key
+        else:
+            raise ValueError('ANTHROPIC_BASE_URL requires AESOTERIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_API_KEY')
+        env.setdefault('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1')
+    else:
+        if aesoteric_key or auth_token:
+            raise ValueError('AESOTERIC_API_KEY and ANTHROPIC_AUTH_TOKEN require ANTHROPIC_BASE_URL to be set')
+        if oauth_token and api_key:
+            raise ValueError('Set only one of CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY')
+        if oauth_token:
+            env['CLAUDE_CODE_OAUTH_TOKEN'] = oauth_token
+        elif api_key:
+            env['ANTHROPIC_API_KEY'] = api_key
+        else:
+            raise ValueError('No LLM credential is set')
+
     result = subprocess.run([
         'npx', '-y', '@anthropic-ai/claude-code@2.1.270', '-p',
         '--setting-sources', '', '--settings', json.dumps(settings),
@@ -76,8 +138,8 @@ def generate():
     if errors:
         raise ValueError('Generated update is invalid:\n' + '\n'.join(errors))
     text = '\n'.join(update.values())
-    token = os.environ.get('CLAUDE_CODE_OAUTH_TOKEN')
-    if (token and token in text) or re.search(r'sk-ant-[A-Za-z0-9_-]{20,}', text):
+    secrets = {s for s in (oauth_token, aesoteric_key, auth_token, api_key) if s}
+    if any(secret in text for secret in secrets) or _SECRET_TOKEN_RE.search(text):
         for path in files_out:
             path.unlink()
         raise ValueError('Generated summary contains a credential; refusing to save it')

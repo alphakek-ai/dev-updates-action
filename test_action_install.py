@@ -67,3 +67,35 @@ def test_installer_failure_prevents_generation(consumer, tmp_path):
             break
     assert not marker.exists()
     assert result.returncode != 0
+
+
+CHECK_SECRETS = next(step for step in STEPS if step['name'] == 'Check required secrets')
+
+
+@pytest.mark.parametrize('extra_env', [
+    {'CLAUDE_CODE_OAUTH_TOKEN': 'test-value'},
+    {'ANTHROPIC_API_KEY': 'test-value'},
+    {'ANTHROPIC_BASE_URL': 'https://api.aesoteric.ai', 'AESOTERIC_API_KEY': 'test-value'},
+    {'ANTHROPIC_BASE_URL': 'https://api.aesoteric.ai', 'ANTHROPIC_AUTH_TOKEN': 'test-value'},
+    {'ANTHROPIC_BASE_URL': 'https://api.aesoteric.ai', 'ANTHROPIC_API_KEY': 'test-value'},
+])
+def test_check_required_secrets_accepts_supported_credentials(extra_env):
+    env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), **extra_env}
+    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', CHECK_SECRETS['run']],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize('extra_env,expected_err', [
+    ({}, 'No LLM credential is set'),
+    ({'CLAUDE_CODE_OAUTH_TOKEN': '   '}, 'No LLM credential is set'),
+    ({'AESOTERIC_API_KEY': 'test-value'}, 'require ANTHROPIC_BASE_URL'),
+    ({'ANTHROPIC_AUTH_TOKEN': 'test-value'}, 'require ANTHROPIC_BASE_URL'),
+    ({'ANTHROPIC_BASE_URL': 'https://api.aesoteric.ai', 'CLAUDE_CODE_OAUTH_TOKEN': 'test-value'}, 'ANTHROPIC_BASE_URL requires'),
+])
+def test_check_required_secrets_rejects_invalid_combinations(extra_env, expected_err):
+    env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), **extra_env}
+    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', CHECK_SECRETS['run']],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert expected_err in result.stdout

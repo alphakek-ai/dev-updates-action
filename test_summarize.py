@@ -140,3 +140,131 @@ def test_non_utf8_diff_is_decoded_without_blocking_generation(generation, monkey
         assert 'caf�' in kwargs['input']
     monkeypatch.setattr(summarize.subprocess, 'run', agent(check=check))
     summarize.generate()
+
+
+def test_custom_gateway_forwards_env_maps_aesoteric_key_and_drops_oauth(generation, monkeypatch):
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', ' https://api.aesoteric.ai/ ')
+    monkeypatch.setenv('AESOTERIC_API_KEY', ' sk-aesoteric-test-key-0123456789abcdef\n')
+    monkeypatch.setenv('ANTHROPIC_MODEL', 'test-model')
+    monkeypatch.setenv('ANTHROPIC_DEFAULT_HAIKU_MODEL', 'test-model')
+    monkeypatch.setenv('CLAUDE_CODE_SUBAGENT_MODEL', 'test-model')
+    monkeypatch.setenv('CLAUDE_CODE_AUTO_COMPACT_WINDOW', '900000')
+    monkeypatch.setenv('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '   ')
+
+    def check(command, **kwargs):
+        env = kwargs['env']
+        assert env['ANTHROPIC_BASE_URL'] == 'https://api.aesoteric.ai'
+        assert env['ANTHROPIC_AUTH_TOKEN'] == 'sk-aesoteric-test-key-0123456789abcdef'
+        assert env['ANTHROPIC_MODEL'] == 'test-model'
+        assert env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] == 'test-model'
+        assert env['CLAUDE_CODE_SUBAGENT_MODEL'] == 'test-model'
+        assert env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'] == '900000'
+        assert env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'] == '1'
+        assert 'CLAUDE_CODE_OAUTH_TOKEN' not in env
+        assert 'AESOTERIC_API_KEY' not in env
+        assert 'GH_TOKEN' not in env and 'TELEGRAM_BOT_TOKEN' not in env
+
+    monkeypatch.setattr(summarize.subprocess, 'run', agent(check=check))
+    summarize.generate()
+
+
+@pytest.mark.parametrize('env_var', ['AESOTERIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'])
+def test_gateway_tokens_without_base_url_are_rejected(generation, monkeypatch, env_var):
+    monkeypatch.delenv('CLAUDE_CODE_OAUTH_TOKEN', raising=False)
+    monkeypatch.delenv('ANTHROPIC_BASE_URL', raising=False)
+    monkeypatch.setenv(env_var, 'sk-gateway-test-key-0123456789abcdef')
+    with pytest.raises(ValueError, match='ANTHROPIC_BASE_URL'):
+        summarize.generate()
+
+
+@pytest.mark.parametrize('bad_url', [
+    'http://api.aesoteric.ai',
+    'http://169.254.169.254/latest/meta-data',
+    'https://user:pass@api.aesoteric.ai',
+    'https://api.aesoteric.ai?foo=bar',
+    'https://api.aesoteric.ai#frag',
+    'https://api.aesoteric.ai/bad url',
+    'not-a-url',
+])
+def test_invalid_base_url_is_rejected(generation, monkeypatch, bad_url):
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', bad_url)
+    monkeypatch.setenv('AESOTERIC_API_KEY', 'sk-gateway-test-key-0123456789abcdef')
+    with pytest.raises(ValueError, match='ANTHROPIC_BASE_URL'):
+        summarize.generate()
+
+
+def test_whitespace_only_base_url_is_treated_as_unset_and_not_forwarded(generation, monkeypatch):
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', '   ')
+
+    def check(command, **kwargs):
+        assert 'ANTHROPIC_BASE_URL' not in kwargs['env']
+        assert kwargs['env']['CLAUDE_CODE_OAUTH_TOKEN'] == 'test-oauth'
+
+    monkeypatch.setattr(summarize.subprocess, 'run', agent(check=check))
+    summarize.generate()
+
+
+def test_base_url_without_gateway_credential_is_rejected(generation, monkeypatch):
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', 'https://api.aesoteric.ai')
+    monkeypatch.delenv('AESOTERIC_API_KEY', raising=False)
+    monkeypatch.setenv('ANTHROPIC_AUTH_TOKEN', '   ')
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    # Even when CLAUDE_CODE_OAUTH_TOKEN is set, it must not be forwarded to a 3P gateway.
+    with pytest.raises(ValueError, match='ANTHROPIC_BASE_URL requires'):
+        summarize.generate()
+
+
+def test_conflicting_dual_credentials_are_rejected(generation, monkeypatch):
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', 'https://api.aesoteric.ai')
+    monkeypatch.setenv('ANTHROPIC_AUTH_TOKEN', 'bearer-token-value')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'x-api-key-value')
+    with pytest.raises(ValueError, match='only one of'):
+        summarize.generate()
+
+
+@pytest.mark.parametrize('env_var,secret', [
+    ('AESOTERIC_API_KEY', 'custom-aesoteric-secret'),
+    ('AESOTERIC_API_KEY', 'custom-aesoteric-secret\n'),
+    ('ANTHROPIC_AUTH_TOKEN', 'custom-bearer-secret'),
+    ('ANTHROPIC_API_KEY', 'custom-x-api-key-secret'),
+    ('AESOTERIC_API_KEY', 'sk-' + 'a1b2c3d4e5' * 3),
+])
+def test_gateway_credentials_in_model_output_are_refused(generation, monkeypatch, env_var, secret):
+    monkeypatch.delenv('CLAUDE_CODE_OAUTH_TOKEN', raising=False)
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', 'https://api.aesoteric.ai')
+    monkeypatch.setenv(env_var, secret)
+    update = {**UPDATE, 'community': f'**Update**\n\n- {secret.strip()}\n'}
+    monkeypatch.setattr(summarize.subprocess, 'run', agent(update=update))
+    with pytest.raises(ValueError, match='credential'):
+        summarize.generate()
+    assert not list(generation.glob('*.md'))
+
+
+def test_whitespace_only_secret_env_does_not_reject_valid_summary(generation, monkeypatch):
+    monkeypatch.setenv('ANTHROPIC_API_KEY', '   ')
+    monkeypatch.setattr(summarize.subprocess, 'run', agent())
+    summarize.generate()
+    assert (generation / 'dev.md').exists()
+
+
+def test_generic_sk_token_in_model_output_is_refused(generation, monkeypatch):
+    leaked = 'sk-' + 'z9y8x7w6v5' * 3
+    update = {**UPDATE, 'dev': f'**Update**\n\n- {leaked}\n'}
+    monkeypatch.setattr(summarize.subprocess, 'run', agent(update=update))
+    with pytest.raises(ValueError, match='credential'):
+        summarize.generate()
+    assert not list(generation.glob('*.md'))
+
+
+@pytest.mark.parametrize('identifier', [
+    'task-cancellation-handler-refactor',
+    'disk-cleanup-background-worker',
+    'flask-sqlalchemy-session-fix',
+    'mask-sensitive-header-values',
+    'Validate the sk- key prefix',
+])
+def test_hyphenated_identifiers_ending_in_sk_are_not_false_positives(generation, monkeypatch, identifier):
+    update = {**UPDATE, 'dev': f'**Update**\n\n- {identifier}\n'}
+    monkeypatch.setattr(summarize.subprocess, 'run', agent(update=update))
+    summarize.generate()
+    assert identifier in (generation / 'dev.md').read_text()

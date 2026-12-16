@@ -149,6 +149,8 @@ def test_custom_gateway_forwards_env_maps_aesoteric_key_and_drops_oauth(generati
     monkeypatch.setenv('ANTHROPIC_DEFAULT_HAIKU_MODEL', 'test-model')
     monkeypatch.setenv('CLAUDE_CODE_SUBAGENT_MODEL', 'test-model')
     monkeypatch.setenv('CLAUDE_CODE_AUTO_COMPACT_WINDOW', '900000')
+    monkeypatch.setenv('CLAUDE_CODE_PROMPT_CACHE_TTL', '1h')
+    monkeypatch.setenv('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL', '1h')
     monkeypatch.setenv('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '   ')
 
     def check(command, **kwargs):
@@ -159,6 +161,8 @@ def test_custom_gateway_forwards_env_maps_aesoteric_key_and_drops_oauth(generati
         assert env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] == 'test-model'
         assert env['CLAUDE_CODE_SUBAGENT_MODEL'] == 'test-model'
         assert env['CLAUDE_CODE_AUTO_COMPACT_WINDOW'] == '900000'
+        assert env['CLAUDE_CODE_PROMPT_CACHE_TTL'] == '1h'
+        assert env['CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL'] == '1h'
         assert env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'] == '1'
         assert 'CLAUDE_CODE_OAUTH_TOKEN' not in env
         assert 'AESOTERIC_API_KEY' not in env
@@ -250,6 +254,30 @@ def test_invalid_numeric_context_window_is_rejected(generation, monkeypatch, var
     monkeypatch.setenv(var, bad_val)
     with pytest.raises(ValueError, match='positive integer'):
         summarize.generate()
+
+
+@pytest.mark.parametrize('var', ['CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL'])
+@pytest.mark.parametrize('ttl', ['5m', '1h', ' 1h '])
+def test_valid_prompt_cache_ttl_is_forwarded(var, ttl):
+    env = summarize.build_env({'CLAUDE_CODE_OAUTH_TOKEN': 'test-oauth', var: ttl})
+    assert env[var] == ttl.strip()
+
+
+def test_whitespace_only_prompt_cache_ttl_is_ignored():
+    env = summarize.build_env({
+        'CLAUDE_CODE_OAUTH_TOKEN': 'test-oauth',
+        'CLAUDE_CODE_PROMPT_CACHE_TTL': '   ',
+        'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL': '',
+    })
+    assert 'CLAUDE_CODE_PROMPT_CACHE_TTL' not in env
+    assert 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL' not in env
+
+
+@pytest.mark.parametrize('var', ['CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL'])
+@pytest.mark.parametrize('bad_ttl', ['2h', '60m', '1H', '5M', '3600', 'invalid'])
+def test_invalid_prompt_cache_ttl_is_rejected(var, bad_ttl):
+    with pytest.raises(ValueError, match=f'{var} must be one of 5m, 1h'):
+        summarize.build_env({'CLAUDE_CODE_OAUTH_TOKEN': 'test-oauth', var: bad_ttl})
 
 
 def test_very_short_secret_value_does_not_false_positive_substring_guard(generation, monkeypatch):

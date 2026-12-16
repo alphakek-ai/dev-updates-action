@@ -20,8 +20,11 @@ _MODEL_CONFIG_ENV = (
     'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
     'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
     'CLAUDE_CODE_MAX_CONTEXT_TOKENS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+    'CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL',
 )
 _NUMERIC_CONFIG_ENV = ('CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS')
+_CACHE_TTL_CONFIG_ENV = ('CLAUDE_CODE_PROMPT_CACHE_TTL', 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL')
+_VALID_CACHE_TTLS = ('5m', '1h')
 
 
 def _validate_base_url(raw):
@@ -60,6 +63,8 @@ def build_env(environ=None):
             continue
         if key in _NUMERIC_CONFIG_ENV and (not cleaned.isdigit() or int(cleaned) <= 0):
             raise ValueError(f'{key} must be a positive integer')
+        if key in _CACHE_TTL_CONFIG_ENV and cleaned not in _VALID_CACHE_TTLS:
+            raise ValueError(f"{key} must be one of {', '.join(_VALID_CACHE_TTLS)}")
         env[key] = cleaned
 
     if base_url:

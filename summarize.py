@@ -15,13 +15,31 @@ import submit
 _SECRET_TOKEN_RE = re.compile(r'(?<![A-Za-z0-9_-])sk-(?:ant-)?[A-Za-z0-9_-]{20,}')
 _CREDENTIAL_ENV = ('CLAUDE_CODE_OAUTH_TOKEN', 'AESOTERIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY')
 _PASSTHROUGH_ENV = ('PATH', 'HOME', 'LANG', 'TMPDIR', 'CI', 'UPDATE_DIR', 'HAS_DEV', 'HAS_COMMUNITY')
-_MODEL_CONFIG_ENV = (
-    'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
-    'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
-    'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
-    'CLAUDE_CODE_MAX_CONTEXT_TOKENS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
-)
-_NUMERIC_CONFIG_ENV = ('CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS')
+_VALID_CACHE_TTLS = ('5m', '1h')
+
+
+def _validate_positive_int(key, cleaned):
+    if not cleaned.isdigit() or int(cleaned) <= 0:
+        raise ValueError(f'{key} must be a positive integer')
+
+
+def _validate_cache_ttl(key, cleaned):
+    if cleaned not in _VALID_CACHE_TTLS:
+        raise ValueError(f"{key} must be one of {', '.join(_VALID_CACHE_TTLS)}")
+
+
+_MODEL_CONFIG_VALIDATORS = {
+    'ANTHROPIC_MODEL': None,
+    'ANTHROPIC_DEFAULT_HAIKU_MODEL': None,
+    'ANTHROPIC_DEFAULT_SONNET_MODEL': None,
+    'ANTHROPIC_DEFAULT_OPUS_MODEL': None,
+    'CLAUDE_CODE_SUBAGENT_MODEL': None,
+    'CLAUDE_CODE_AUTO_COMPACT_WINDOW': _validate_positive_int,
+    'CLAUDE_CODE_MAX_CONTEXT_TOKENS': _validate_positive_int,
+    'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': None,
+    'CLAUDE_CODE_PROMPT_CACHE_TTL': _validate_cache_ttl,
+    'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL': _validate_cache_ttl,
+}
 
 
 def _validate_base_url(raw):
@@ -54,12 +72,12 @@ def build_env(environ=None):
     api_key = source.get('ANTHROPIC_API_KEY', '').strip()
 
     env = {key: source[key] for key in _PASSTHROUGH_ENV if key in source}
-    for key in _MODEL_CONFIG_ENV:
+    for key, validator in _MODEL_CONFIG_VALIDATORS.items():
         cleaned = source.get(key, '').strip()
         if not cleaned:
             continue
-        if key in _NUMERIC_CONFIG_ENV and (not cleaned.isdigit() or int(cleaned) <= 0):
-            raise ValueError(f'{key} must be a positive integer')
+        if validator is not None:
+            validator(key, cleaned)
         env[key] = cleaned
 
     if base_url:
